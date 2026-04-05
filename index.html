@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Ninja Runner: Leaf Village</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: #1a202c;
+            overflow: hidden;
+            font-family: 'Courier New', Courier, monospace;
+            touch-action: none; /* Prevent browser handling of touch like pull-to-refresh */
+        }
+        #gameCanvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            background: linear-gradient(to bottom, #87CEEB 0%, #E0F6FF 100%);
+        }
+        #ui-layer {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: white;
+            font-weight: bold;
+            font-size: 20px;
+            text-shadow: 2px 2px 0 #000;
+            pointer-events: none;
+        }
+        /* Mobile Controls */
+        #mobile-controls {
+            position: absolute;
+            bottom: 20px;
+            left: 0;
+            width: 100%;
+            height: 120px;
+            display: flex;
+            justify-content: space-between;
+            padding: 0 20px;
+            box-sizing: border-box;
+            pointer-events: none;
+        }
+        .control-group {
+            display: flex;
+            gap: 15px;
+            pointer-events: auto;
+        }
+        .btn {
+            width: 70px;
+            height: 70px;
+            background: rgba(255, 255, 255, 0.3);
+            border: 2px solid rgba(255, 255, 255, 0.6);
+            border-radius: 50%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 30px;
+            color: white;
+            user-select: none;
+            -webkit-user-select: none;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+        }
+        .btn:active {
+            background: rgba(255, 255, 255, 0.6);
+            transform: scale(0.95);
+        }
+        
+        /* Game Over / Win Screen */
+        #overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.8);
+            display: none;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            z-index: 10;
+        }
+        .overlay-title { font-size: 48px; margin-bottom: 20px; color: #f6ad55; text-shadow: 2px 2px 4px #000; }
+        .restart-btn {
+            padding: 15px 30px;
+            font-size: 24px;
+            background: #ed8936;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+        }
+        .restart-btn:hover { background: #dd6b20; }
+
+        @media (min-width: 768px) {
+            #mobile-controls { display: none; } /* Hide touch controls on desktop */
+        }
+    </style>
+</head>
+<body>
+
+<canvas id="gameCanvas" width="800" height="450"></canvas>
+
+<div id="ui-layer">
+    <div>NINJA: NARUTO</div>
+    <div>RAMEN: <span id="score">0</span></div>
+    <div>CHAKRA: <span id="power-level">BASE</span></div>
+</div>
+
+<div id="mobile-controls">
+    <div class="control-group">
+        <div class="btn" id="btn-left">◀</div>
+        <div class="btn" id="btn-right">▶</div>
+    </div>
+    <div class="control-group">
+        <div class="btn" id="btn-attack">⚔️</div>
+        <div class="btn" id="btn-jump">▲</div>
+    </div>
+</div>
+
+<div id="overlay">
+    <div class="overlay-title" id="overlay-msg">GAME OVER</div>
+    <button class="restart-btn" onclick="startGame()">Restart Mission</button>
+</div>
+
+<script>
+    /** --- GAME ENGINE & SETUP --- */
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    // Scale handling for responsive canvas
+    function resizeCanvas() {
+        const windowRatio = window.innerWidth / window.innerHeight;
+        const canvasRatio = 800 / 450;
+        // Keep internal resolution fixed, let CSS handle stretching
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    // Game Constants
+    const TILE = 40;
+    const GRAVITY = 0.6;
+    const MAX_FALL_SPEED = 12;
+    const FRICTION = 0.8;
+    const CAMERA_OFFSET = 300; // How far right the player is on screen
+
+    // Input State
+    const keys = { left: false, right: false, up: false, attack: false };
+
+    // Game State variables
+    let gameLoop;
+    let cameraX = 0;
+    let score = 0;
+    let isGameOver = false;
+
+    // Entities Arrays
+    let blocks = [];
+    let enemies = [];
+    let items = [];
+    let particles = [];
+    let projectiles = [];
+    let player;
+
+    /** --- LEVEL DESIGN --- 
+     * G = Ground
+     * B = Breakable Brick
+     * ? = Mystery Box (Ramen)
+     * S = Mystery Box (Scroll - Size Up)
+     * K = Mystery Box (Kunai/Rasengan - Attack)
+     * Z = Zetsu (Enemy)
+     * P = Pipe / Obstacle
+     * W = Win Goal (Hokage Monument)
+     */
+    const levelMap = [
+        "                                                                                                    ",
+        "                                                                                                    ",
+        "                                                                                                    ",
+        "                                                                                                    ",
+        "                                    ?                                                               ",
+        "                                                                                                    ",
+        "                  ?  S  ?                                   K                  B  B  B          W   ",
+        "                                                                                                W   ",
+        "                                           Z         P               Z                          W   ",
+        "          Z                         P      P         P               P                          W   ",
+        "GGGGGGGGGGGGGGGG  GGGGGG  GGGGGGGGGGGGGGGGGGGGGG  GGGGGGGGGGGGGGGGGGGGGGGGGGG  GGGGGGGGGGGGGGGGGGGGG",
+        "GGGGGGGGGGGGGGGG  GGGGGG  GGGGGGGGGGGGGGGGGGGGGG  GGGGGGGGGGGGGGGGGGGGGGGGGGG  GGGGGGGGGGGGGGGGGGGGG",
+    ];
+
+    /** --- CLASSES --- */
+    
+    class Player {
+        constructor(x, y) {
+            this.x = x;
+            this.y = y;
+            this.width = 30;
+            this.height = 36;
+            this.vx = 0;
+            this.vy = 0;
+            this.speed = 5;
+            this.jumpForce = -11;
+            this.grounded = false;
+            
+            // Power states: 0 = Base, 1 = Kyuubi Cloak (Big), 2 = Rasenshuriken mode
+            this.power = 0; 
+            this.invulnerableTimer = 0;
+            this.attackCooldown = 0;
+            this.facingRight = true;
+        }
+
+        update() {
+            if (isGameOver) return;
+
+            // Horizontal Movement
+            if (keys.left) { this.vx = -this.speed; this.facingRight = false; }
+            else if (keys.right) { this.vx = this.speed; this.facingRight = true; }
+            else { this.vx *= FRICTION; } // Stop smoothly
+
+            // Attack
+            if (keys.attack && this.power === 2 && this.attackCooldown <= 0) {
+                projectiles.push(new Projectile(this.x + (this.facingRight ? this.width : 0), this.y + this.height/4, this.facingRight ? 8 : -8));
+                this.attackCooldown = 30;
+            }
+            if (this.attackCooldown > 0) this.attackCooldown--;
+
+            // Timers
+            if (this.invulnerableTimer > 0) this.invulnerableTimer--;
+
+            // Apply gravity
+            this.vy += GRAVITY;
+            if (this.vy > MAX_FALL_SPEED) this.vy = MAX_FALL_SPEED;
+
+            // Move X and resolve collisions
+            this.x += this.vx;
+            this.handleCollisions(true);
+
+            // Move Y and resolve collisions
+            this.y += this.vy;
+            this.grounded = false;
+            this.handleCollisions(false);
+
+            // Level boundaries & Death
+            if (this.y > canvas.height) {
+                this.die();
+            }
+            if (this.x < 0) this.x = 0; // Prevent going off left edge
+
+            // Update Camera
+            if (this.x > cameraX + CAMERA_OFFSET) {
+                cameraX = this.x - CAMERA_OFFSET;
+            }
+        }
+
+        handleCollisions(isAxisX) {
+            // Player Bounds
+            const pBounds = { left: this.x, right: this.x + this.width, top: this.y, bottom: this.y + this.height };
+
+            // Block collisions
+            for (let b of blocks) {
+                const bBounds = { left: b.x, right: b.x + b.width, top: b.y, bottom: b.y + b.height };
+                
+                if (checkOverlap(pBounds, bBounds)) {
+                    if (isAxisX) {
+                        if (this.vx > 0) this.x = bBounds.left - this.width; // Hit right
+                        else if (this.vx < 0) this.x = bBounds.right;        // Hit left
+                        this.vx = 0;
+                    } else {
+                        if (this.vy > 0) { // Landing
+                            this.y = bBounds.top - this.height;
+                            this.grounded = true;
+                            this.vy = 0;
+                        } else if (this.vy < 0) { // Hitting head
+                            this.y = bBounds.bottom;
+                            this.vy = 0;
+                            b.hit(this);
+                        }
+                    }
+                    // Re-update bounds after snap
+                    pBounds.left = this.x; pBounds.right = this.x + this.width;
+                    pBounds.top = this.y; pBounds.bottom = this.y + this.height;
+                }
+            }
+        }
+
+        jump() {
+            if (this.grounded) {
+                this.vy = this.jumpForce;
+                this.grounded = false;
+            }
+        }
+
+        powerUp(type) {
+            if (type === 'scroll' && this.power === 0) {
+                this.power = 1;
+                this.y -= 10; // Adjust for height increase
+                this.height = 46; // Grow taller
+                createParticles(this.x + this.width/2, this.y + this.height/2, '#ed8936');
+                document.getElementById('power-level').innerText = "KYUUBI CLOAK";
+            } else if (type === 'kunai') {
+                if (this.power === 0) { this.y -= 10; this.height = 46; }
+                this.power = 2;
+                createParticles(this.x + this.width/2, this.y + this.height/2, '#4299e1');
+                document.getElementById('power-level').innerText = "WIND STYLE";
+            }
+        }
+
+        takeDamage() {
+            if (this.invulnerableTimer > 0) return;
+            
+            if (this.power > 0) {
+                // Lose power
+                this.power = 0;
+                this.height = 36; // Shrink back
+                this.invulnerableTimer = 60; // 1 sec if 60fps
+                document.getElementById('power-level').innerText = "BASE";
+                createParticles(this.x + this.width/2, this.y + this.height/2, 'white');
+            } else {
+                this.die();
+            }
+        }
+
+        die() {
+            isGameOver = true;
+            this.vy = -10; // Death hop
+            gameOver("MISSION FAILED");
+        }
+
+        draw() {
+            if (this.invulnerableTimer > 0 && Math.floor(Date.now() / 100) % 2 === 0) return; // Flicker
+
+            ctx.save();
+            ctx.translate(this.x - cameraX, this.y);
+            
+            // Draw Player Model based on power
+            if (this.power === 0) {
+                // Base Naruto (Orange suit)
+                ctx.fillStyle = '#dd6b20'; 
+                ctx.fillRect(0, 0, this.width, this.height);
+                // Headband
+                ctx.fillStyle = '#2b6cb0';
+                ctx.fillRect(0, 4, this.width, 6);
+                // Hair
+                ctx.fillStyle = '#ecc94b';
+                ctx.beginPath();
+                ctx.moveTo(-5, 0); ctx.lineTo(this.width/2, -10); ctx.lineTo(this.width+5, 0);
+                ctx.fill();
+            } else if (this.power === 1) {
+                // Kyuubi Mode (Red aura)
+                ctx.fillStyle = 'rgba(229, 62, 62, 0.8)';
+                ctx.fillRect(-2, -2, this.width+4, this.height+4); // Aura
+                ctx.fillStyle = '#dd6b20'; 
+                ctx.fillRect(0, 0, this.width, this.height);
+                // Red Eyes / Marks
+                ctx.fillStyle = '#e53e3e';
+                ctx.fillRect(5, 10, 6, 4); ctx.fillRect(this.width-11, 10, 6, 4);
+            } else if (this.power === 2) {
+                // Sage / Wind Mode (Cape)
+                ctx.fillStyle = '#dd6b20'; 
+                ctx.fillRect(0, 0, this.width, this.height);
+                ctx.fillStyle = '#e53e3e'; // Red cape
+                ctx.fillRect(-5, 10, this.width+10, this.height-10);
+                // Headband
+                ctx.fillStyle = '#2b6cb0';
+                ctx.fillRect(0, 4, this.width, 6);
+            }
+
+            // Direction indicator (face)
+            ctx.fillStyle = 'beige'; // Skin
+            ctx.fillRect(this.facingRight ? 15 : 0, 10, 15, 12);
+            ctx.fillStyle = 'black'; // Eye
+            ctx.fillRect(this.facingRight ? 22 : 5, 13, 3, 3);
+
+            ctx.restore();
+        }
+    }
+
+    class Block {
+        constructor(x, y, type) {
+            this.x = x;
+            this.y = y;
+            this.width = TILE;
+            this.height = TILE;
+            this.type = type; // G=Ground, B=Brick, ?, S, K, P=Pipe, W=Win
+            this.active = true;
+            this.bumpOffset = 0; // For animation when hit
+        }
+
+        update() {
+            if (this.bumpOffset > 0) this.bumpOffset -= 1;
+        }
+
+        hit(player) {
+            if (!this.active) return;
+            
+            this.bumpOffset = 5;
+            
+            if (this.type === 'B') {
+                if (player.power > 0) {
+                    // Break block
+                    this.active = false;
+                    createParticles(this.x + TILE/2, this.y + TILE/2, '#8b4513', 10);
+                }
+            } else if (this.type === '?') {
+                // Spawn Ramen (Coin)
+                this.type = 'used';
+                score += 10;
+                document.getElementById('score').innerText = score;
+                items.push(new Item(this.x, this.y - TILE, 'ramen'));
+            } else if (this.type === 'S') {
+                this.type = 'used';
+                items.push(new Item(this.x, this.y - TILE, 'scroll'));
+            } else if (this.type === 'K') {
+                this.type = 'used';
+                items.push(new Item(this.x, this.y - TILE, 'kunai'));
+            }
+        }
+
+        draw() {
+            if (!this.active) return;
+            
+            ctx.save();
+            ctx.translate(this.x - cameraX, this.y - this.bumpOffset);
+            
+            if (this.type === 'G') {
+                ctx.fillStyle = '#38a169'; // Grass top
+                ctx.fillRect(0, 0, TILE, 8);
+                ctx.fillStyle = '#744210'; // Dirt body
+                ctx.fillRect(0, 8, TILE, TILE-8);
+            } else if (this.type === 'B') {
+                ctx.fillStyle = '#b7791f'; // Brown brick
+                ctx.fillRect(0, 0, TILE, TILE);
+                ctx.strokeStyle = '#744210';
+                ctx.strokeRect(0, 0, TILE, TILE);
+                ctx.beginPath(); ctx.moveTo(TILE/2, 0); ctx.lineTo(TILE/2, TILE); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(0, TILE/2); ctx.lineTo(TILE, TILE/2); ctx.stroke();
+            } else if (this.type === '?' || this.type === 'S' || this.type === 'K') {
+                ctx.fillStyle = '#ecc94b'; // Yellow mystery box
+                ctx.fillRect(0, 0, TILE, TILE);
+                ctx.strokeStyle = '#b7791f';
+                ctx.strokeRect(0, 0, TILE, TILE);
+                ctx.fillStyle = 'black';
+                ctx.font = '24px Courier';
+                ctx.fillText('?', 12, 30);
+            } else if (this.type === 'used') {
+                ctx.fillStyle = '#a0aec0'; // Empty metal box
+                ctx.fillRect(0, 0, TILE, TILE);
+                ctx.strokeStyle = '#4a5568';
+                ctx.strokeRect(0, 0, TILE, TILE);
+            } else if (this.type === 'P') {
+                ctx.fillStyle = '#2f855a'; // Green log / pipe
+                ctx.fillRect(0, 0, TILE, TILE);
+                ctx.strokeStyle = 'black';
+                ctx.strokeRect(0, 0, TILE, TILE);
+            } else if (this.type === 'W') {
+                ctx.fillStyle = '#c53030'; // Hokage Goal
+                ctx.fillRect(0, 0, TILE, TILE);
+                ctx.fillStyle = 'white';
+                ctx.font = '14px Courier';
+                ctx.fillText('GOAL', 2, 25);
+            }
+            
+            ctx.restore();
+        }
+    }
+
+    class Enemy {
+        constructor(x, y) {
+            this.x = x;
+            this.y = y;
+            this.width = 30;
+            this.height = 30;
+            this.vx = -1.5; // Walk left initially
+            this.vy = 0;
+            this.active = true;
+            this.type = 'zetsu'; // White Zetsu
+        }
+
+        update() {
+            if (!this.active) return;
+
+            // Simple gravity
+            this.vy += GRAVITY;
+            this.y += this.vy;
+
+            // Collisions with blocks
+            let grounded = false;
+            const eBounds = { left: this.x, right: this.x + this.width, top: this.y, bottom: this.y + this.height };
+            
+            for (let b of blocks) {
+                if (!b.active) continue;
+                const bBounds = { left: b.x, right: b.x + b.width, top: b.y, bottom: b.y + b.height };
+                if (checkOverlap(eBounds, bBounds)) {
+                    // Resolve Y (Floor hit)
+                    if (this.vy > 0 && eBounds.bottom > bBounds.top && eBounds.top < bBounds.top) {
+                        this.y = bBounds.top - this.height;
+                        this.vy = 0;
+                        grounded = true;
+                    }
+                }
+            }
+
+            // Move X
+            this.x += this.vx;
+            eBounds.left = this.x; eBounds.right = this.x + this.width;
+
+            // Turn around on walls
+            for (let b of blocks) {
+                if (!b.active || b.type === 'W') continue; // Ignore goal
+                const bBounds = { left: b.x, right: b.x + b.width, top: b.y, bottom: b.y + b.height };
+                if (checkOverlap(eBounds, bBounds)) {
+                    if (this.y + this.height > bBounds.top + 5) { // Ensure it's a side collision, not just sliding
+                        this.vx *= -1; // Reverse direction
+                        this.x += this.vx * 2; // Nudge out
+                        break;
+                    }
+                }
+            }
+
+            // Fall off screen
+            if (this.y > canvas.height) this.active = false;
+
+            // Check collision with player
+            if (!isGameOver && player.invulnerableTimer <= 0) {
+                const pBounds = { left: player.x, right: player.x + player.width, top: player.y, bottom: player.y + player.height };
+                if (checkOverlap(pBounds, {left: this.x, right: this.x+this.width, top: this.y, bottom: this.y+this.height})) {
+                    // Player stomps enemy
+                    if (player.vy > 0 && player.y + player.height < this.y + this.height / 2) {
+                        this.acti
